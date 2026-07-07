@@ -1,0 +1,149 @@
+defmodule TryHailo.LLM do
+  @moduledoc """
+  Keeps one LLM model resident on the Hailo-10H.
+
+  The expensive part of `NxHailo.LLM.load/1` — pushing the HEF onto the
+  accelerator — happens **once**; the `%NxHailo.LLM{}` handle is held here and
+  every prompt reuses it (each generation only spins up a lightweight generator).
+  Generation is serialized through this GenServer: a single accelerator runs one
+  generation at a time.
+
+      TryHailo.LLM.ensure_loaded("/data/nx_hailo/models/qwen2-1_5b.hef")
+      TryHailo.LLM.generate("Say hello in one sentence.")   # streams to stdout
+      TryHailo.LLM.generate("Now in French.")               # same resident model
+  """
+
+  use GenServer
+  require Logger
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc "Loads `hef_path` onto the device once; a no-op if it's already resident."
+  def ensure_loaded(hef_path) when is_binary(hef_path),
+    do: GenServer.call(__MODULE__, {:ensure_loaded, hef_path}, :infinity)
+
+  @doc "Path of the currently resident model, or nil."
+  def loaded, do: GenServer.call(__MODULE__, :loaded)
+
+  @doc """
+  The resident `%NxHailo.LLM{}` handle, or nil. Used to share the GenAI
+  vdevice with other models on the same accelerator (e.g. `TryHailo.Whisper`);
+  don't unload it from outside this server.
+  """
+  def resident, do: GenServer.call(__MODULE__, :resident)
+
+  @doc """
+  Generates a completion for `prompt` with the resident model, streaming tokens
+  to `on_token` (default: write to stdout) as they arrive. Returns `{:ok, text}`.
+  Load a model first with `ensure_loaded/1`. Accepts `NxHailo.LLM` opts
+  (`:params`, `:timeout`).
+  """
+  def generate(prompt, opts \\ []) when is_binary(prompt) do
+    {on_token, gen_opts} = Keyword.pop(opts, :on_token, &IO.write/1)
+    ref = make_ref()
+    :ok = GenServer.cast(__MODULE__, {:generate, prompt, gen_opts, self(), ref})
+    collect(ref, on_token, [])
+  end
+
+  defp collect(ref, on_token, acc) do
+    receive do
+      {^ref, {:token, t}} ->
+        on_token.(t)
+        collect(ref, on_token, [t | acc])
+
+      {^ref, :done} ->
+        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      {^ref, {:error, reason}} ->
+        {:error, reason}
+    end
+  end
+
+  # --- server ---
+
+  @impl true
+  def init(opts) do
+    # LLM inference needs the Hailo-10H. Detection normally routes there on its
+    # own; only pin the backend when several chips are present and the 10H is
+    # one of them (never force it on a board that doesn't have one).
+    if NxHailo.backend() != :hailo10 and :hailo10 in NxHailo.detected_chips() do
+      NxHailo.put_backend(:hailo10)
+    end
+
+    {:ok, %{path: nil, llm: nil}, {:continue, {:maybe_load, Keyword.get(opts, :hef)}}}
+  end
+
+  @impl true
+  def handle_continue({:maybe_load, nil}, state), do: {:noreply, state}
+  def handle_continue({:maybe_load, path}, state), do: {:noreply, do_load(state, path)}
+
+  @impl true
+  def handle_call({:ensure_loaded, path}, _from, state) do
+    state = do_load(state, path)
+    {:reply, if(state.llm, do: :ok, else: {:error, :load_failed}), state}
+  end
+
+  def handle_call(:loaded, _from, state), do: {:reply, state.path, state}
+
+  def handle_call(:resident, _from, state), do: {:reply, state.llm, state}
+
+  @impl true
+  def handle_cast({:generate, _prompt, _opts, caller, ref}, %{llm: nil} = state) do
+    send(caller, {ref, {:error, :no_model_loaded}})
+    {:noreply, state}
+  end
+
+  def handle_cast({:generate, prompt, opts, caller, ref}, %{llm: llm} = state) do
+    # Blocks the server for the whole generation — intended: one generation at a
+    # time on the single accelerator.
+    try do
+      llm
+      |> NxHailo.LLM.stream(prompt, opts)
+      |> Enum.each(fn token -> send(caller, {ref, {:token, token}}) end)
+
+      send(caller, {ref, :done})
+    rescue
+      e -> send(caller, {ref, {:error, Exception.message(e)}})
+    end
+
+    {:noreply, state}
+  end
+
+  # Reuse the resident model if the path is unchanged; (re)load otherwise.
+  defp do_load(%{path: path} = state, path) when is_binary(path), do: state
+
+  defp do_load(state, path) do
+    # One physical accelerator: explicitly release the resident model before
+    # loading another. Dropping the handle and waiting for GC keeps the device
+    # acquired, and the new load fails with OUT_OF_PHYSICAL_DEVICES.
+    if state.llm, do: NxHailo.LLM.unload(state.llm)
+    state = %{state | path: nil, llm: nil}
+
+    case load_with_retry(path) do
+      {:ok, llm} ->
+        %{state | path: path, llm: llm}
+
+      {:error, reason} ->
+        Logger.error("TryHailo.LLM: failed to load #{path}: #{inspect(reason)}")
+        state
+    end
+  end
+
+  # HailoRT 5.3.0 quirk: the on-device GenAI server rejects the very first
+  # LLM create after boot ("Failed to de-serialize LLM_Create_Request"); the
+  # immediate retry succeeds. NxHailo.LLM.load releases its vdevice on failure,
+  # so retrying is safe. One retry only - a second consecutive failure is real.
+  defp load_with_retry(path) do
+    case NxHailo.LLM.load(path) do
+      {:error, reason} ->
+        Logger.warning(
+          "TryHailo.LLM: first load attempt failed (#{inspect(reason)}), retrying once"
+        )
+
+        NxHailo.LLM.load(path)
+
+      ok ->
+        ok
+    end
+  end
+end
