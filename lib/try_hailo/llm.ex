@@ -33,6 +33,21 @@ defmodule TryHailo.LLM do
   def resident, do: GenServer.call(__MODULE__, :resident)
 
   @doc """
+  Token count of `text` under the resident model's tokenizer. Serialized
+  through this server, so it never races an in-flight generation. Use before
+  sending a prompt to keep it inside the context budget (see `context/0`).
+  """
+  def count_tokens(text) when is_binary(text),
+    do: GenServer.call(__MODULE__, {:count_tokens, text}, :infinity)
+
+  @doc """
+  The resident model's context budget:
+  `{:ok, %{used: n, capacity: n, remaining: n}}`. `used` accumulates across
+  generations until the context is cleared (chat/3 clears per call).
+  """
+  def context, do: GenServer.call(__MODULE__, :context, :infinity)
+
+  @doc """
   Generates a completion for `prompt` with the resident model, streaming tokens
   to `on_token` (default: write to stdout) as they arrive. Returns `{:ok, text}`.
   Load a model first with `ensure_loaded/1`. Accepts `NxHailo.LLM` opts
@@ -86,6 +101,18 @@ defmodule TryHailo.LLM do
   def handle_call(:loaded, _from, state), do: {:reply, state.path, state}
 
   def handle_call(:resident, _from, state), do: {:reply, state.llm, state}
+
+  def handle_call({:count_tokens, _text}, _from, %{llm: nil} = state),
+    do: {:reply, {:error, :no_model_loaded}, state}
+
+  def handle_call({:count_tokens, text}, _from, %{llm: llm} = state),
+    do: {:reply, NxHailo.LLM.count_tokens(llm, text), state}
+
+  def handle_call(:context, _from, %{llm: nil} = state),
+    do: {:reply, {:error, :no_model_loaded}, state}
+
+  def handle_call(:context, _from, %{llm: llm} = state),
+    do: {:reply, NxHailo.LLM.context(llm), state}
 
   @impl true
   def handle_cast({:generate, _prompt, _opts, caller, ref}, %{llm: nil} = state) do
