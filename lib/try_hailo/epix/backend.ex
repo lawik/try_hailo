@@ -27,18 +27,25 @@ defmodule TryHailo.Epix.Backend do
   alias TryHailo.Epix.Model
 
   @control_tokens ["<|im_end|>", "<|im_start|>", "<|endoftext|>"]
-  @tool_call_re ~r/<tool_call>\s*(\{.*?\})\s*<\/tool_call>/s
+  # The 1.7B model reliably emits the closing </tool_call> but often omits the
+  # opening <tool_call>, so the opening tag is optional and the close anchors it.
+  @tool_call_re ~r/(?:<tool_call>)?\s*(\{.*?\})\s*<\/tool_call>/s
+
+  # Resample up to this many extra times when a generation comes back as a
+  # degenerate empty turn (no tool call, no text). Cheap insurance against the
+  # small model's occasional blank output, since sampling can't be turned off.
+  @empty_retries 2
 
   @impl Epix.Backend
   def call(%Context{} = context, %Config{} = config, ctx) do
     if Abort.cancelled?(ctx.abort) do
       {:error, :cancelled}
     else
-      generate(context, config, ctx)
+      generate(context, config, ctx, 0)
     end
   end
 
-  defp generate(%Context{messages: messages}, %Config{} = config, ctx) do
+  defp generate(%Context{messages: messages} = context, %Config{} = config, ctx, attempt) do
     model = Model.new(config.model)
     prompt = render(messages, config.tools, model.think)
 
@@ -46,11 +53,23 @@ defmodule TryHailo.Epix.Backend do
       opts = [timeout: model.timeout, on_token: &emit_token(&1, ctx.emit)]
 
       case TryHailo.LLM.generate(prompt, opts) do
-        {:ok, raw} -> {:ok, build_turn(raw)}
-        {:error, reason} -> {:error, reason}
+        {:ok, raw} ->
+          turn = build_turn(raw)
+
+          if empty_turn?(turn) and attempt < @empty_retries and not Abort.cancelled?(ctx.abort) do
+            generate(context, config, ctx, attempt + 1)
+          else
+            {:ok, turn}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
+
+  defp empty_turn?(%Turn{tool_calls: [], text: text}), do: text in [nil, ""]
+  defp empty_turn?(%Turn{}), do: false
 
   # --- rendering ReqLLM.Context -> Qwen3 ChatML ---
 
@@ -150,6 +169,13 @@ defmodule TryHailo.Epix.Backend do
     tool_calls = parse_tool_calls(raw)
     text = visible_text(raw)
 
+    # Guard against a degenerate empty turn: if nothing parsed as a tool call and
+    # the visible text came out blank (e.g. a malformed <tool_call> that got
+    # stripped), fall back to the control-cleaned raw so the loop gets something
+    # rather than a silent {:ok, nil}.
+    text =
+      if text == "" and tool_calls == [], do: raw |> strip_control() |> String.trim(), else: text
+
     message = %ReqLLM.Message{
       role: :assistant,
       content: if(text in [nil, ""], do: [], else: [ContentPart.text(text)]),
@@ -192,6 +218,7 @@ defmodule TryHailo.Epix.Backend do
     text
     |> String.replace(~r/^\s*<think>.*?<\/think>\s*/s, "")
     |> String.replace(~r/<\|im_(start|end)\|>.*/s, "")
+    |> String.replace(~r/<\/?tool_call>/, "")
     |> String.replace("<|endoftext|>", "")
   end
 

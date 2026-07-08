@@ -12,33 +12,85 @@ defmodule TryHailo.Epix do
   The model runs single-shot per call (device context cleared each generation),
   but the session is multi-turn: epix threads the conversation and tool results
   through `ReqLLM.Context`, and the backend re-renders the full history each turn.
+
+  ## Embedded tuning
+
+  Defaults are chosen for a small on-device model with a tight context window
+  (e.g. Qwen3-1.7B at 2048 tokens):
+
+    * a **lean system prompt** (`default_system_prompt/0`) instead of epix's full
+      `Epix.SystemPrompt`, whose Lua API docs alone can eat the whole window. The
+      tool *definitions* still reach the model via the backend's `<tools>` block,
+      so the prompt only needs behavior guidance.
+    * `context_window: 2048` so epix compacts before the device's real limit.
+    * `max_steps: 6` so a small model that keeps calling tools eventually stops.
+
+  Override any of them by passing the same key to `session_opts/2`.
   """
 
   alias TryHailo.Epix.{Backend, Model}
+
+  @embedded_system_prompt """
+  You are a helpful assistant running on a small, on-device language model. Answer \
+  in one or two short sentences.
+
+  For general knowledge — facts, definitions, capital cities, dates — answer \
+  directly from what you know.
+
+  When a question needs a calculation, use the `lua_eval` tool rather than working \
+  it out yourself, since you are unreliable at arithmetic: write Lua that ends \
+  with `return <value>` (the `string`, `table`, and `math` libraries are \
+  available). After a tool result comes back, state the answer in one short \
+  sentence.
+  """
+
+  @doc "The lean, embedded-tuned system prompt `session_opts/2` uses by default."
+  @spec default_system_prompt() :: String.t()
+  def default_system_prompt, do: @embedded_system_prompt
+
+  @doc """
+  The default tool set for the embedded case: just `lua_eval`.
+
+  A 1.7B model handed all five Lua tools tends to fire the wrong one (e.g.
+  `lua_list_tools` for a capital-city question), and the extra schemas eat the
+  tight context. `lua_eval` alone covers the "offload arithmetic" story. Pass
+  `tools:` to `session_opts/2` (e.g. `Epix.Tools.specs()`) for the full set.
+  """
+  @spec default_tools() :: [ReqLLM.Tool.t()]
+  def default_tools, do: Enum.filter(Epix.Tools.specs(), &(&1.name == "lua_eval"))
 
   @doc """
   Builds `Epix.Session.start_link/1` options for the Hailo backend.
 
   `opts`: `:think` (default false), `:timeout` (per-token ms, default 30000),
-  `:context_window` (token budget before epix compacts, default 2048 to match the
-  model). Any other keys (`:verbose`, `:persist`, `:store`, `:system_prompt`,
-  `:max_steps`, `:name`, ...) pass straight through to the session.
+  `:system_prompt` (default `default_system_prompt/0`), `:context_window`
+  (default 2048), `:max_steps` (default 6). Any other keys (`:verbose`,
+  `:persist`, `:store`, `:tools`, `:name`, ...) pass straight through to the
+  session.
   """
   @spec session_opts(String.t(), keyword()) :: keyword()
   def session_opts(hef, opts \\ []) when is_binary(hef) do
     model = %Model{
       hef: hef,
       id: Path.basename(hef),
-      think: Keyword.get(opts, :think, false),
+      # Default to NO empty-<think> prefill. This HEF never emits <think> blocks,
+      # so the prefill gives nothing — and with a tool block present it makes the
+      # model emit an immediate blank turn (verified: 4/4 blank vs 4/4 answer
+      # without it). Pass `think: false` to force the prefill back on.
+      think: Keyword.get(opts, :think, true),
       timeout: Keyword.get(opts, :timeout, 30_000)
     }
 
-    passthrough = Keyword.drop(opts, [:think, :timeout, :context_window])
-
-    [
+    base = [
       backend: Backend,
       model: model,
-      context_window: Keyword.get(opts, :context_window, 2048)
-    ] ++ passthrough
+      system_prompt: Keyword.get(opts, :system_prompt, default_system_prompt()),
+      tools: Keyword.get(opts, :tools, default_tools()),
+      context_window: Keyword.get(opts, :context_window, 2048),
+      max_steps: Keyword.get(opts, :max_steps, 6)
+    ]
+
+    base ++
+      Keyword.drop(opts, [:think, :timeout, :system_prompt, :tools, :context_window, :max_steps])
   end
 end
