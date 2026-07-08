@@ -56,6 +56,14 @@ if Mix.target() == :rpi5 do
   config :nx_hailo,
          [model_dir: "/data/nx_hailo/models"] ++
            sdk.(hailo8_cache, :hailo8) ++ sdk.(hailo10_cache, :hailo10)
+
+  # Runtime lib dirs (distinct from the build-time SDK dirs above): each chip's
+  # libhailort + its unversioned proto/spdlog helpers now ship in that chip's
+  # nbpr package priv, not /usr/lib. NxHailo dlopens the right one from here at
+  # runtime, so the two HailoRT majors can never collide on the loader path.
+  config :nx_hailo,
+    hailo8_runtime_lib_dir: {:priv, :nbpr_hailo8, "usr/lib"},
+    hailo10_runtime_lib_dir: {:priv, :nbpr_hailo10, "usr/lib"}
 end
 
 # Enable the system startup guard to check that all OTP applications
