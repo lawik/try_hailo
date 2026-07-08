@@ -110,7 +110,8 @@ defmodule TryHailo.Hailo do
         |> Keyword.put(:on_token, &emit_token/1)
 
       case TryHailo.LLM.generate(full, gen_opts) do
-        {:ok, text} ->
+        {:ok, text, _usage} ->
+          # Per-turn token usage is logged by TryHailo.LLM.
           IO.write("\n")
           {:ok, clean(text)}
 

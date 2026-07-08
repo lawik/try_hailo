@@ -53,8 +53,12 @@ defmodule TryHailo.Epix.Backend do
       opts = [timeout: model.timeout, on_token: &emit_token(&1, ctx.emit)]
 
       case TryHailo.LLM.generate(prompt, opts) do
-        {:ok, raw} ->
-          turn = build_turn(raw)
+        {:ok, raw, usage} ->
+          # Every generation attempt is real device cost, so usage is emitted
+          # per attempt; the Turn carries the final attempt's numbers (epix's
+          # runner re-emits total_tokens in its {:response, ...} event).
+          if usage != %{}, do: ctx.emit.({:usage, usage})
+          turn = %{build_turn(raw) | usage: usage}
 
           if empty_turn?(turn) and attempt < @empty_retries and not Abort.cancelled?(ctx.abort) do
             generate(context, config, ctx, attempt + 1)

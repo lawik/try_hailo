@@ -49,9 +49,16 @@ defmodule TryHailo.LLM do
 
   @doc """
   Generates a completion for `prompt` with the resident model, streaming tokens
-  to `on_token` (default: write to stdout) as they arrive. Returns `{:ok, text}`.
-  Load a model first with `ensure_loaded/1`. Accepts `NxHailo.LLM` opts
-  (`:params`, `:timeout`).
+  to `on_token` (default: write to stdout) as they arrive. Returns
+  `{:ok, text, usage}` where `usage` is the turn's token accounting, measured
+  with the model's own tokenizer and also logged:
+
+      %{input_tokens: 22, output_tokens: 41, total_tokens: 63,
+        context: %{used: 63, capacity: 2048, remaining: 1985}}
+
+  (`%{}` if measurement failed; never fails the generation.) Load a model
+  first with `ensure_loaded/1`. Accepts `NxHailo.LLM` opts (`:params`,
+  `:timeout`).
   """
   def generate(prompt, opts \\ []) when is_binary(prompt) do
     {on_token, gen_opts} = Keyword.pop(opts, :on_token, &IO.write/1)
@@ -66,8 +73,8 @@ defmodule TryHailo.LLM do
         on_token.(t)
         collect(ref, on_token, [t | acc])
 
-      {^ref, :done} ->
-        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
+      {^ref, {:done, usage}} ->
+        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), usage}
 
       {^ref, {:error, reason}} ->
         {:error, reason}
@@ -124,17 +131,50 @@ defmodule TryHailo.LLM do
     # Blocks the server for the whole generation — intended: one generation at a
     # time on the single accelerator.
     try do
-      llm
-      |> NxHailo.LLM.stream(prompt, opts)
-      |> Enum.each(fn token -> send(caller, {ref, {:token, token}}) end)
+      raw =
+        llm
+        |> NxHailo.LLM.stream(prompt, opts)
+        |> Enum.map(fn token ->
+          send(caller, {ref, {:token, token}})
+          token
+        end)
+        |> IO.iodata_to_binary()
 
-      send(caller, {ref, :done})
+      send(caller, {ref, {:done, measure_usage(llm, prompt, raw)}})
     rescue
       e -> send(caller, {ref, {:error, Exception.message(e)}})
     end
 
     {:noreply, state}
   end
+
+  # Token accounting for one turn, from the model's own tokenizer. Logged so
+  # every generation's cost is visible regardless of caller. Measurement is
+  # best-effort: an empty map, never a failed generation.
+  defp measure_usage(llm, prompt, raw) do
+    with {:ok, input} <- NxHailo.LLM.count_tokens(llm, prompt),
+         {:ok, output} <- count_output(llm, raw),
+         {:ok, ctx} <- NxHailo.LLM.context(llm) do
+      usage = %{
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: input + output,
+        context: ctx
+      }
+
+      Logger.info(
+        "TryHailo.LLM: usage input=#{input} output=#{output} total=#{input + output} " <>
+          "context=#{ctx.used}/#{ctx.capacity}"
+      )
+
+      usage
+    else
+      _ -> %{}
+    end
+  end
+
+  defp count_output(_llm, ""), do: {:ok, 0}
+  defp count_output(llm, raw), do: NxHailo.LLM.count_tokens(llm, raw)
 
   # Reuse the resident model if the path is unchanged; (re)load otherwise.
   defp do_load(%{path: path} = state, path) when is_binary(path), do: state
