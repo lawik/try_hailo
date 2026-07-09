@@ -12,8 +12,8 @@ config :logger, backends: [RingLogger]
 
 config :shoehorn, init: [:nerves_runtime, :nerves_pack]
 
-# --- nx_hailo / HailoRT (Hailo-8 + Hailo-10H) -------------------------------
-# nx_hailo cross-compiles one NIF per chip against that chip's staged HailoRT
+# --- bodge_hailo / HailoRT (Hailo-8 + Hailo-10H) -------------------------------
+# bodge_hailo cross-compiles one NIF per chip against that chip's staged HailoRT
 # SDK, so both are selectable at runtime. The SDKs come from NBPR's stable
 # global artifact cache (populated by `mix nbpr.build`/`nbpr.fetch`), NOT the
 # packages' _build priv — nbpr.fetch can't stage priv before this NIF compiles.
@@ -50,18 +50,18 @@ if Mix.target() == :rpi5 do
       ]
   end
 
-  # No :backend here: NxHailo detects the chip that's physically present (via
-  # its bound PCIe driver) at runtime. Override with NxHailo.put_backend/1
+  # No :backend here: BodgeHailo detects the chip that's physically present (via
+  # its bound PCIe driver) at runtime. Override with BodgeHailo.put_backend/1
   # before first use if a board ever has both chips.
-  config :nx_hailo,
+  config :bodge_hailo,
          [model_dir: "/data/nx_hailo/models"] ++
            sdk.(hailo8_cache, :hailo8) ++ sdk.(hailo10_cache, :hailo10)
 
   # Runtime lib dirs (distinct from the build-time SDK dirs above): each chip's
   # libhailort + its unversioned proto/spdlog helpers now ship in that chip's
-  # nbpr package priv, not /usr/lib. NxHailo dlopens the right one from here at
+  # nbpr package priv, not /usr/lib. BodgeHailo dlopens the right one from here at
   # runtime, so the two HailoRT majors can never collide on the loader path.
-  config :nx_hailo,
+  config :bodge_hailo,
     hailo8_runtime_lib_dir: {:priv, :nbpr_hailo8, "usr/lib"},
     hailo10_runtime_lib_dir: {:priv, :nbpr_hailo10, "usr/lib"}
 end

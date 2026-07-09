@@ -27,7 +27,7 @@ defmodule TryHailo.Whisper do
 
   @doc """
   Transcribes raw audio (PCM float32 `[-1.0, 1.0)`, mono, 16 kHz,
-  little-endian) with the resident model. Accepts `NxHailo.Speech2Text`
+  little-endian) with the resident model. Accepts `BodgeHailo.Speech2Text`
   options (`:language`, `:repetition_penalty`, `:timeout`, and for
   `segments: true` a segment list is returned instead of one string).
   """
@@ -77,8 +77,8 @@ defmodule TryHailo.Whisper do
 
     result =
       if want_segments,
-        do: NxHailo.Speech2Text.segments(s2t, audio, opts),
-        else: NxHailo.Speech2Text.transcribe(s2t, audio, opts)
+        do: BodgeHailo.Speech2Text.segments(s2t, audio, opts),
+        else: BodgeHailo.Speech2Text.transcribe(s2t, audio, opts)
 
     {:reply, result, state}
   end
@@ -86,7 +86,7 @@ defmodule TryHailo.Whisper do
   defp do_load(%{path: path} = state, path) when is_binary(path), do: state
 
   defp do_load(state, path) do
-    if state.s2t, do: NxHailo.Speech2Text.unload(state.s2t)
+    if state.s2t, do: BodgeHailo.Speech2Text.unload(state.s2t)
     state = %{state | path: nil, s2t: nil}
 
     # Share the LLM's vdevice when one is resident — required for both models
@@ -110,13 +110,13 @@ defmodule TryHailo.Whisper do
   # Same HailoRT 5.3.0 boot quirk workaround as TryHailo.LLM: the first GenAI
   # create after boot can fail; the immediate retry succeeds.
   defp load_with_retry(path, opts) do
-    case NxHailo.Speech2Text.load(path, opts) do
+    case BodgeHailo.Speech2Text.load(path, opts) do
       {:error, reason} ->
         Logger.warning(
           "TryHailo.Whisper: first load attempt failed (#{inspect(reason)}), retrying once"
         )
 
-        NxHailo.Speech2Text.load(path, opts)
+        BodgeHailo.Speech2Text.load(path, opts)
 
       ok ->
         ok

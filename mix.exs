@@ -67,7 +67,7 @@ defmodule TryHailo.MixProject do
       # --- Hailo AI accelerator stack (rpi5 only) --------------------------
       # NBPR ships HailoRT (runtime + PCIe driver + firmware) into the rootfs
       # as per-chip binary packages. Both chips are installed so the backend is
-      # a runtime choice (see config/target.exs, NxHailo.put_backend/1).
+      # a runtime choice (see config/target.exs, BodgeHailo.put_backend/1).
       # Path deps against the local workspace; once published these become
       #   {:nbpr, "~> 0.2"}
       #   {:nbpr_hailo8,  "~> 4.24", organization: "nbpr"}
@@ -79,7 +79,7 @@ defmodule TryHailo.MixProject do
       # The Nx/HailoRT NIF fork with runtime hailo8/hailo10 selection + GenAI
       # LLM support. Compiled against the HailoRT SDKs that the nbpr packages
       # stage (see config/target.exs).
-      {:nx_hailo, path: Path.expand("~/ai/nx/hailo"), targets: :rpi5},
+      {:bodge_hailo, path: Path.expand("~/sprawl/bodge_hailo"), targets: :rpi5},
 
       # Epix LLM/agent harness. Its model calls go through a pluggable
       # `Epix.Backend`; `TryHailo.Epix.Backend` runs them on the local Hailo-10H
@@ -90,7 +90,7 @@ defmodule TryHailo.MixProject do
   end
 
   # `mix nbpr.fetch` pulls (or source-builds) each nbpr_* package's binaries
-  # into its priv before firmware is assembled — and before nx_hailo's NIF
+  # into its priv before firmware is assembled — and before bodge_hailo's NIF
   # compiles against the staged HailoRT SDKs. Only needed on the rpi5 target.
   defp aliases do
     if Mix.target() == :rpi5 do

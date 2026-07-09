@@ -11,7 +11,7 @@ defmodule TryHailo.Epix.Backend do
 
   Multi-turn works because the driver appends each turn (and tool results) to the
   context and calls again; we re-render the full history every time. The device's
-  own conversation cache is cleared per generation (see `NxHailo.LLM`), so state
+  own conversation cache is cleared per generation (see `BodgeHailo.LLM`), so state
   lives only in the epix context — no bleed between calls.
 
   Thinking is disabled by default (empty `<think></think>` prefill) for clean,

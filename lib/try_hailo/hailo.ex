@@ -16,7 +16,7 @@ defmodule TryHailo.Hailo do
   LLM (Hailo-10H) end to end — download a HEF, then chat:
 
       iex> TryHailo.Hailo.use_hailo10()
-      iex> {:ok, path} = NxHailo.Models.download("https://.../some-llm.hef")
+      iex> {:ok, path} = BodgeHailo.Models.download("https://.../some-llm.hef")
       iex> TryHailo.Hailo.chat(path, "Say hello in one sentence.")
 
   `chat/3` wraps the prompt in the Qwen3 ChatML template so the model answers a
@@ -27,9 +27,9 @@ defmodule TryHailo.Hailo do
   > #### Isolated per call {: .info}
   >
   > HailoRT keeps conversation context on the device across generations, so
-  > `NxHailo.LLM` clears it before each generation: every `chat/3` call is a
+  > `BodgeHailo.LLM` clears it before each generation: every `chat/3` call is a
   > single shot with a blank context (no bleed from a previous answer or tool
-  > call). For a deliberate multi-turn conversation, drive `NxHailo.LLM.stream/3`
+  > call). For a deliberate multi-turn conversation, drive `BodgeHailo.LLM.stream/3`
   > with `clear: false`.
   """
 
@@ -37,22 +37,22 @@ defmodule TryHailo.Hailo do
   @control_tokens ["<|im_end|>", "<|im_start|>", "<|endoftext|>"]
 
   @doc "The active backend (`:hailo8` or `:hailo10`)."
-  def backend, do: NxHailo.backend()
+  def backend, do: BodgeHailo.backend()
 
   @doc "Switch the active backend to the Hailo-8/8L runtime."
-  def use_hailo8, do: NxHailo.put_backend(:hailo8)
+  def use_hailo8, do: BodgeHailo.put_backend(:hailo8)
 
   @doc "Switch the active backend to the Hailo-10H runtime."
-  def use_hailo10, do: NxHailo.put_backend(:hailo10)
+  def use_hailo10, do: BodgeHailo.put_backend(:hailo10)
 
   @doc "Backends whose NIF shared object was actually built into this firmware."
-  def available_backends, do: NxHailo.available_backends()
+  def available_backends, do: BodgeHailo.available_backends()
 
   @doc """
   HailoRT library version/identity reported by the NIF for the active backend.
   Proves `libhailort` loaded and links against the right runtime.
   """
-  def version, do: NxHailo.NIF.hailo_version()
+  def version, do: BodgeHailo.NIF.hailo_version()
 
   @doc "Returns true if the active backend's PCIe kernel module is loaded."
   def driver_loaded? do
@@ -92,7 +92,7 @@ defmodule TryHailo.Hailo do
     * `:tools`   - optional list of tool definitions (maps, or pre-encoded JSON
       strings) to expose Qwen3 tool calling; the model replies with a
       `<tool_call>...</tool_call>` block.
-    * `:params`  - `NxHailo.LLM` sampling params map. Omit to use the model's
+    * `:params`  - `BodgeHailo.LLM` sampling params map. Omit to use the model's
       default generator (explicit params can be rejected by some HEFs).
     * `:timeout` - per-token read timeout in ms (default 30000).
     * `:raw`     - `true` sends `prompt` verbatim, skipping all templating.

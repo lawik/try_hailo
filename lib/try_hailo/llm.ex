@@ -2,8 +2,8 @@ defmodule TryHailo.LLM do
   @moduledoc """
   Keeps one LLM model resident on the Hailo-10H.
 
-  The expensive part of `NxHailo.LLM.load/1` — pushing the HEF onto the
-  accelerator — happens **once**; the `%NxHailo.LLM{}` handle is held here and
+  The expensive part of `BodgeHailo.LLM.load/1` — pushing the HEF onto the
+  accelerator — happens **once**; the `%BodgeHailo.LLM{}` handle is held here and
   every prompt reuses it (each generation only spins up a lightweight generator).
   Generation is serialized through this GenServer: a single accelerator runs one
   generation at a time.
@@ -26,7 +26,7 @@ defmodule TryHailo.LLM do
   def loaded, do: GenServer.call(__MODULE__, :loaded)
 
   @doc """
-  The resident `%NxHailo.LLM{}` handle, or nil. Used to share the GenAI
+  The resident `%BodgeHailo.LLM{}` handle, or nil. Used to share the GenAI
   vdevice with other models on the same accelerator (e.g. `TryHailo.Whisper`);
   don't unload it from outside this server.
   """
@@ -57,7 +57,7 @@ defmodule TryHailo.LLM do
         context: %{used: 63, capacity: 2048, remaining: 1985}}
 
   (`%{}` if measurement failed; never fails the generation.) Load a model
-  first with `ensure_loaded/1`. Accepts `NxHailo.LLM` opts (`:params`,
+  first with `ensure_loaded/1`. Accepts `BodgeHailo.LLM` opts (`:params`,
   `:timeout`).
   """
   def generate(prompt, opts \\ []) when is_binary(prompt) do
@@ -88,8 +88,8 @@ defmodule TryHailo.LLM do
     # LLM inference needs the Hailo-10H. Detection normally routes there on its
     # own; only pin the backend when several chips are present and the 10H is
     # one of them (never force it on a board that doesn't have one).
-    if NxHailo.backend() != :hailo10 and :hailo10 in NxHailo.detected_chips() do
-      NxHailo.put_backend(:hailo10)
+    if BodgeHailo.backend() != :hailo10 and :hailo10 in BodgeHailo.detected_chips() do
+      BodgeHailo.put_backend(:hailo10)
     end
 
     {:ok, %{path: nil, llm: nil}, {:continue, {:maybe_load, Keyword.get(opts, :hef)}}}
@@ -113,13 +113,13 @@ defmodule TryHailo.LLM do
     do: {:reply, {:error, :no_model_loaded}, state}
 
   def handle_call({:count_tokens, text}, _from, %{llm: llm} = state),
-    do: {:reply, NxHailo.LLM.count_tokens(llm, text), state}
+    do: {:reply, BodgeHailo.LLM.count_tokens(llm, text), state}
 
   def handle_call(:context, _from, %{llm: nil} = state),
     do: {:reply, {:error, :no_model_loaded}, state}
 
   def handle_call(:context, _from, %{llm: llm} = state),
-    do: {:reply, NxHailo.LLM.context(llm), state}
+    do: {:reply, BodgeHailo.LLM.context(llm), state}
 
   @impl true
   def handle_cast({:generate, _prompt, _opts, caller, ref}, %{llm: nil} = state) do
@@ -133,7 +133,7 @@ defmodule TryHailo.LLM do
     try do
       raw =
         llm
-        |> NxHailo.LLM.stream(prompt, opts)
+        |> BodgeHailo.LLM.stream(prompt, opts)
         |> Enum.map(fn token ->
           send(caller, {ref, {:token, token}})
           token
@@ -152,9 +152,9 @@ defmodule TryHailo.LLM do
   # every generation's cost is visible regardless of caller. Measurement is
   # best-effort: an empty map, never a failed generation.
   defp measure_usage(llm, prompt, raw) do
-    with {:ok, input} <- NxHailo.LLM.count_tokens(llm, prompt),
+    with {:ok, input} <- BodgeHailo.LLM.count_tokens(llm, prompt),
          {:ok, output} <- count_output(llm, raw),
-         {:ok, ctx} <- NxHailo.LLM.context(llm) do
+         {:ok, ctx} <- BodgeHailo.LLM.context(llm) do
       usage = %{
         input_tokens: input,
         output_tokens: output,
@@ -174,7 +174,7 @@ defmodule TryHailo.LLM do
   end
 
   defp count_output(_llm, ""), do: {:ok, 0}
-  defp count_output(llm, raw), do: NxHailo.LLM.count_tokens(llm, raw)
+  defp count_output(llm, raw), do: BodgeHailo.LLM.count_tokens(llm, raw)
 
   # Reuse the resident model if the path is unchanged; (re)load otherwise.
   defp do_load(%{path: path} = state, path) when is_binary(path), do: state
@@ -183,7 +183,7 @@ defmodule TryHailo.LLM do
     # One physical accelerator: explicitly release the resident model before
     # loading another. Dropping the handle and waiting for GC keeps the device
     # acquired, and the new load fails with OUT_OF_PHYSICAL_DEVICES.
-    if state.llm, do: NxHailo.LLM.unload(state.llm)
+    if state.llm, do: BodgeHailo.LLM.unload(state.llm)
     state = %{state | path: nil, llm: nil}
 
     case load_with_retry(path) do
@@ -198,16 +198,16 @@ defmodule TryHailo.LLM do
 
   # HailoRT 5.3.0 quirk: the on-device GenAI server rejects the very first
   # LLM create after boot ("Failed to de-serialize LLM_Create_Request"); the
-  # immediate retry succeeds. NxHailo.LLM.load releases its vdevice on failure,
+  # immediate retry succeeds. BodgeHailo.LLM.load releases its vdevice on failure,
   # so retrying is safe. One retry only - a second consecutive failure is real.
   defp load_with_retry(path) do
-    case NxHailo.LLM.load(path) do
+    case BodgeHailo.LLM.load(path) do
       {:error, reason} ->
         Logger.warning(
           "TryHailo.LLM: first load attempt failed (#{inspect(reason)}), retrying once"
         )
 
-        NxHailo.LLM.load(path)
+        BodgeHailo.LLM.load(path)
 
       ok ->
         ok

@@ -35,8 +35,8 @@ defmodule TryHailo.Application do
     defp target_children() do
       # TryHailo.LLM and TryHailo.Whisper each hold one model resident on the
       # accelerator (Whisper shares the LLM's vdevice). Only start them where
-      # the nx_hailo NIF is present (rpi5 with the Hailo stack).
-      if Code.ensure_loaded?(NxHailo), do: [TryHailo.LLM, TryHailo.Whisper], else: []
+      # the bodge_hailo NIF is present (rpi5 with the Hailo stack).
+      if Code.ensure_loaded?(BodgeHailo), do: [TryHailo.LLM, TryHailo.Whisper], else: []
     end
   end
 end
