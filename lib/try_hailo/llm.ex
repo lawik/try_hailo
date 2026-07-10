@@ -8,7 +8,7 @@ defmodule TryHailo.LLM do
   Generation is serialized through this GenServer: a single accelerator runs one
   generation at a time.
 
-      TryHailo.LLM.ensure_loaded("/data/nx_hailo/models/qwen2-1_5b.hef")
+      TryHailo.LLM.ensure_loaded("/data/bodge_hailo/models/qwen2-1_5b.hef")
       TryHailo.LLM.generate("Say hello in one sentence.")   # streams to stdout
       TryHailo.LLM.generate("Now in French.")               # same resident model
   """

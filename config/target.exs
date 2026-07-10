@@ -53,9 +53,9 @@ if Mix.target() == :rpi5 do
   # No :backend here: BodgeHailo detects the chip that's physically present (via
   # its bound PCIe driver) at runtime. Override with BodgeHailo.put_backend/1
   # before first use if a board ever has both chips.
+  # model_dir defaults to /data/bodge_hailo/models (BodgeHailo.Models).
   config :bodge_hailo,
-         [model_dir: "/data/nx_hailo/models"] ++
-           sdk.(hailo8_cache, :hailo8) ++ sdk.(hailo10_cache, :hailo10)
+         sdk.(hailo8_cache, :hailo8) ++ sdk.(hailo10_cache, :hailo10)
 
   # Runtime lib dirs (distinct from the build-time SDK dirs above): each chip's
   # libhailort + its unversioned proto/spdlog helpers now ship in that chip's

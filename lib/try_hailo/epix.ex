@@ -5,7 +5,7 @@ defmodule TryHailo.Epix do
   `session_opts/2` builds the `Epix.Session` options that point epix at
   `TryHailo.Epix.Backend` instead of a remote req_llm provider:
 
-      hef = "/data/nx_hailo/models/Qwen3-1.7B-Instruct.hef"
+      hef = "/data/bodge_hailo/models/Qwen3-1.7B-Instruct.hef"
       {:ok, s} = Epix.Session.start_link(TryHailo.Epix.session_opts(hef))
       Epix.Session.run(s, "What is the capital of France?")
 

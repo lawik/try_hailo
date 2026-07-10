@@ -7,7 +7,7 @@ defmodule TryHailo.Whisper do
   a second vdevice on the single accelerator fails), so both models live on
   the device at once.
 
-      TryHailo.Whisper.ensure_loaded("/data/nx_hailo/models/whisper-base.hef")
+      TryHailo.Whisper.ensure_loaded("/data/bodge_hailo/models/whisper-base.hef")
       TryHailo.Whisper.transcribe_wav("/data/jfk.wav")
       # or with raw audio (PCM f32 mono 16 kHz little-endian):
       TryHailo.Whisper.transcribe(audio_binary)
