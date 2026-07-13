@@ -3,7 +3,24 @@ defmodule TryHailo.MixProject do
 
   @app :try_hailo
   @version "0.1.0"
-  @all_targets [:bbb, :mangopi_mq_pro, :qemu_aarch64, :rpi, :rpi0, :rpi0_2, :rpi2, :rpi3, :rpi4, :rpi5, :x86_64]
+
+  # The Hailo chip is a build-time choice: one custom target per chip, both
+  # running on the stock rpi5 system. `MIX_TARGET=rpi5_hailo8 mix firmware`
+  # builds the Hailo-8 image, `rpi5_hailo10` the Hailo-10H image.
+  @hailo_targets [:rpi5_hailo8, :rpi5_hailo10]
+  @all_targets [
+                 :bbb,
+                 :mangopi_mq_pro,
+                 :qemu_aarch64,
+                 :rpi,
+                 :rpi0,
+                 :rpi0_2,
+                 :rpi2,
+                 :rpi3,
+                 :rpi4,
+                 :x86_64
+               ] ++
+                 @hailo_targets
 
   def project do
     [
@@ -61,25 +78,24 @@ defmodule TryHailo.MixProject do
       {:nerves_system_rpi2, "~> 2.0", runtime: false, targets: :rpi2},
       {:nerves_system_rpi3, "~> 2.0", runtime: false, targets: :rpi3},
       {:nerves_system_rpi4, "~> 2.0", runtime: false, targets: :rpi4},
-      {:nerves_system_rpi5, "~> 2.1", runtime: false, targets: :rpi5},
+      {:nerves_system_rpi5, "~> 2.1", runtime: false, targets: @hailo_targets},
       {:nerves_system_x86_64, "~> 1.24", runtime: false, targets: :x86_64},
 
-      # --- Hailo AI accelerator stack (rpi5 only) --------------------------
+      # --- Hailo AI accelerator stack ---------------------------------------
       # NBPR ships HailoRT (runtime + PCIe driver + firmware) into the rootfs
-      # as per-chip binary packages. Both chips are installed so the backend is
-      # a runtime choice (see config/target.exs, BodgeHailo.put_backend/1).
-      # Path deps against the local workspace; once published these become
+      # as per-chip binary packages. Each image carries exactly one chip's
+      # package, selected by the target. Path deps against the local
+      # workspace; once published these become
       #   {:nbpr, "~> 0.2"}
       #   {:nbpr_hailo8,  "~> 4.24", organization: "nbpr"}
       #   {:nbpr_hailo10, "~> 5.3",  organization: "nbpr"}
-      {:nbpr, path: "../nbpr/nbpr", targets: :rpi5},
-      {:nbpr_hailo8, path: "../nbpr/packages/nbpr_hailo8", targets: :rpi5},
-      {:nbpr_hailo10, path: "../nbpr/packages/nbpr_hailo10", targets: :rpi5},
+      {:nbpr, path: "../nbpr/nbpr", targets: @hailo_targets},
+      {:nbpr_hailo8, path: "../nbpr/packages/nbpr_hailo8", targets: :rpi5_hailo8},
+      {:nbpr_hailo10, path: "../nbpr/packages/nbpr_hailo10", targets: :rpi5_hailo10},
 
-      # The Nx/HailoRT NIF fork with runtime hailo8/hailo10 selection + GenAI
-      # LLM support. Compiled against the HailoRT SDKs that the nbpr packages
-      # stage (see config/target.exs).
-      {:bodge_hailo, path: Path.expand("~/sprawl/bodge_hailo"), targets: :rpi5},
+      # The Nx/HailoRT NIF with GenAI LLM support. Compiled against the one
+      # HailoRT SDK the target's nbpr package stages (see config/target.exs).
+      {:bodge_hailo, path: Path.expand("~/sprawl/bodge_hailo"), targets: @hailo_targets},
 
       # Epix LLM/agent harness. Its model calls go through a pluggable
       # `Epix.Backend`; `TryHailo.Epix.Backend` runs them on the local Hailo-10H
@@ -91,9 +107,9 @@ defmodule TryHailo.MixProject do
 
   # `mix nbpr.fetch` pulls (or source-builds) each nbpr_* package's binaries
   # into its priv before firmware is assembled — and before bodge_hailo's NIF
-  # compiles against the staged HailoRT SDKs. Only needed on the rpi5 target.
+  # compiles against the staged HailoRT SDK. Only needed on the hailo targets.
   defp aliases do
-    if Mix.target() == :rpi5 do
+    if Mix.target() in @hailo_targets do
       [firmware: ["nbpr.fetch", "firmware"]]
     else
       []

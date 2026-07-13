@@ -12,58 +12,48 @@ config :logger, backends: [RingLogger]
 
 config :shoehorn, init: [:nerves_runtime, :nerves_pack]
 
-# --- bodge_hailo / HailoRT (Hailo-8 + Hailo-10H) -------------------------------
-# bodge_hailo cross-compiles one NIF per chip against that chip's staged HailoRT
-# SDK, so both are selectable at runtime. The SDKs come from NBPR's stable
-# global artifact cache (populated by `mix nbpr.build`/`nbpr.fetch`), NOT the
-# packages' _build priv — nbpr.fetch can't stage priv before this NIF compiles.
-if Mix.target() == :rpi5 do
-  find_cache = fn app ->
+# --- bodge_hailo / HailoRT -----------------------------------------------------
+# The chip is a build-time choice: each hailo target ships one nbpr package and
+# builds one backend NIF against that chip's staged HailoRT SDK. The SDK comes
+# from NBPR's stable global artifact cache (populated by `mix nbpr.build`/
+# `nbpr.fetch`), NOT the package's _build priv — nbpr.fetch can't stage priv
+# before this NIF compiles. At runtime libhailort sits in /usr/lib (routed
+# there by the nbpr package), so the NIF needs no loader configuration.
+chip =
+  case Mix.target() do
+    :rpi5_hailo8 -> :hailo8
+    :rpi5_hailo10 -> :hailo10
+    _ -> nil
+  end
+
+if chip do
+  app = "nbpr_#{chip}"
+
+  cache =
     [System.user_home!(), ".local/share/nerves/nbpr", "#{app}-*-nerves_system_rpi5-*"]
     |> Path.join()
     |> Path.wildcard()
     |> Enum.filter(&File.dir?/1)
     |> List.last()
-  end
 
-  hailo8_cache = find_cache.("nbpr_hailo8")
-  hailo10_cache = find_cache.("nbpr_hailo10")
-
-  if is_nil(hailo8_cache) and is_nil(hailo10_cache) do
+  if is_nil(cache) do
     Mix.raise("""
-    No nbpr_hailo8/nbpr_hailo10 artifact found in the NBPR cache. Build at least
-    one before building firmware (they can't be fetched mid-compile):
+    No #{app} artifact found in the NBPR cache. Build it before building
+    firmware (it can't be fetched mid-compile):
 
-        cd ../nbpr && MIX_TARGET=rpi5 mix nbpr.build NBPR.Hailo8
-        cd ../nbpr && MIX_TARGET=rpi5 mix nbpr.build NBPR.Hailo10
+        cd ../nbpr && MIX_TARGET=rpi5 mix nbpr.build NBPR.#{Macro.camelize(to_string(chip))}
     """)
   end
 
-  sdk = fn
-    nil, _prefix ->
-      []
-
-    cache, prefix ->
-      [
-        {:"#{prefix}_include_dir", Path.join(cache, "staging/usr/include")},
-        {:"#{prefix}_lib_dir", Path.join(cache, "staging/usr/lib")}
-      ]
-  end
-
-  # No :backend here: BodgeHailo detects the chip that's physically present (via
-  # its bound PCIe driver) at runtime. Override with BodgeHailo.put_backend/1
-  # before first use if a board ever has both chips.
+  # Pin the backend to the target's chip so a stale foreign NIF (possible in
+  # dev builds, where Mix symlinks the dep priv across targets) can never be
+  # picked up silently — the wrong chip fails loudly at load instead.
   # model_dir defaults to /data/bodge_hailo/models (BodgeHailo.Models).
-  config :bodge_hailo,
-         sdk.(hailo8_cache, :hailo8) ++ sdk.(hailo10_cache, :hailo10)
-
-  # Runtime lib dirs (distinct from the build-time SDK dirs above): each chip's
-  # libhailort + its unversioned proto/spdlog helpers now ship in that chip's
-  # nbpr package priv, not /usr/lib. BodgeHailo dlopens the right one from here at
-  # runtime, so the two HailoRT majors can never collide on the loader path.
-  config :bodge_hailo,
-    hailo8_runtime_lib_dir: {:priv, :nbpr_hailo8, "usr/lib"},
-    hailo10_runtime_lib_dir: {:priv, :nbpr_hailo10, "usr/lib"}
+  config :bodge_hailo, [
+    {:backend, chip},
+    {:"#{chip}_include_dir", Path.join(cache, "staging/usr/include")},
+    {:"#{chip}_lib_dir", Path.join(cache, "staging/usr/lib")}
+  ]
 end
 
 # Enable the system startup guard to check that all OTP applications

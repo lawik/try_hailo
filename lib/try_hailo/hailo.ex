@@ -3,19 +3,18 @@ defmodule TryHailo.Hailo do
   Thin helpers to exercise the Hailo stack on the Raspberry Pi 5, from an IEx
   session on the device.
 
-  Both chips are built into this firmware; pick one at runtime:
+  The chip is baked in at build time: a `rpi5_hailo8` image carries the
+  Hailo-8 stack, a `rpi5_hailo10` image the Hailo-10H stack.
 
       iex> TryHailo.Hailo.available_backends()   # what got built into priv
-      [:hailo8, :hailo10]
+      [:hailo10]
 
-      iex> TryHailo.Hailo.use_hailo10()
       iex> TryHailo.Hailo.version()              # proves libhailort loaded
       iex> TryHailo.Hailo.driver_loaded?()       # PCIe kmod present?
       iex> TryHailo.Hailo.pci()                  # accelerator on the bus?
 
-  LLM (Hailo-10H) end to end — download a HEF, then chat:
+  LLM (Hailo-10H image) end to end — download a HEF, then chat:
 
-      iex> TryHailo.Hailo.use_hailo10()
       iex> {:ok, path} = BodgeHailo.Models.download("https://.../some-llm.hef")
       iex> TryHailo.Hailo.chat(path, "Say hello in one sentence.")
 
@@ -36,14 +35,8 @@ defmodule TryHailo.Hailo do
   # Vocabulary control tokens we never want to print or return.
   @control_tokens ["<|im_end|>", "<|im_start|>", "<|endoftext|>"]
 
-  @doc "The active backend (`:hailo8` or `:hailo10`)."
+  @doc "The active backend (`:hailo8` or `:hailo10`), fixed at build time."
   def backend, do: BodgeHailo.backend()
-
-  @doc "Switch the active backend to the Hailo-8/8L runtime."
-  def use_hailo8, do: BodgeHailo.put_backend(:hailo8)
-
-  @doc "Switch the active backend to the Hailo-10H runtime."
-  def use_hailo10, do: BodgeHailo.put_backend(:hailo10)
 
   @doc "Backends whose NIF shared object was actually built into this firmware."
   def available_backends, do: BodgeHailo.available_backends()

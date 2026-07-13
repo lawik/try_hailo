@@ -85,13 +85,8 @@ defmodule TryHailo.LLM do
 
   @impl true
   def init(opts) do
-    # LLM inference needs the Hailo-10H. Detection normally routes there on its
-    # own; only pin the backend when several chips are present and the 10H is
-    # one of them (never force it on a board that doesn't have one).
-    if BodgeHailo.backend() != :hailo10 and :hailo10 in BodgeHailo.detected_chips() do
-      BodgeHailo.put_backend(:hailo10)
-    end
-
+    # LLM inference needs the Hailo-10H, i.e. a rpi5_hailo10 image. On a
+    # hailo8 image the load fails with a clear error; nothing to select here.
     {:ok, %{path: nil, llm: nil}, {:continue, {:maybe_load, Keyword.get(opts, :hef)}}}
   end
 
