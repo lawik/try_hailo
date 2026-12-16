@@ -53,6 +53,20 @@ TryHailo.Hailo.pci()                  # accelerator on PCIe
 TryHailo.Hailo.chat(path, "Say hello in one sentence.")
 ```
 
+### Can it choose the right tool?
+
+`TryHailo.Decisions` scores an LLM on fixed cases (device events, device reports,
+what to do next in a task) through epix, with simulated tools:
+
+```elixir
+{:ok, hef} = BodgeHailo.Models.download(BodgeHailo.Models.genai_url("Qwen3-1.7B-Instruct"))
+TryHailo.Decisions.run(hef)
+```
+
+`TryHailo.Decisions.run_lua(hef)` does the same for epix's `lua_eval`. Pass `:decide`
+to `run/2` to score another model on the same cases. Both need epix and bodge_hailo
+from 16 December 2026 or later.
+
 ## Targets
 
 Nerves applications produce images for hardware targets based on the

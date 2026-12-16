@@ -14,6 +14,9 @@ defmodule TryHailo.Epix.Backend do
   own conversation cache is cleared per generation (see `BodgeHailo.LLM`), so state
   lives only in the epix context — no bleed between calls.
 
+  Sampling follows the session's `:temperature` and `:max_tokens`. A temperature of
+  `0` turns sampling off, so the same conversation always gets the same reply.
+
   Thinking is disabled by default (empty `<think></think>` prefill) for clean,
   parseable output; set `think: true` on the `TryHailo.Epix.Model`.
   """
@@ -27,13 +30,13 @@ defmodule TryHailo.Epix.Backend do
   alias TryHailo.Epix.Model
 
   @control_tokens ["<|im_end|>", "<|im_start|>", "<|endoftext|>"]
-  # The 1.7B model reliably emits the closing </tool_call> but often omits the
-  # opening <tool_call>, so the opening tag is optional and the close anchors it.
-  @tool_call_re ~r/(?:<tool_call>)?\s*(\{.*?\})\s*<\/tool_call>/s
+  # Where a tool call's JSON may start. The 1.7B model drops either <tool_call> tag
+  # now and then, so calls are found by their JSON rather than by the tags.
+  @call_start_re ~r/\{\s*"(?:name|arguments)"\s*:/
 
   # Resample up to this many extra times when a generation comes back as a
   # degenerate empty turn (no tool call, no text). Cheap insurance against the
-  # small model's occasional blank output, since sampling can't be turned off.
+  # small model's occasional blank output. Pointless with sampling off.
   @empty_retries 2
 
   @impl Epix.Backend
@@ -50,7 +53,11 @@ defmodule TryHailo.Epix.Backend do
     prompt = render(messages, config.tools, model.think)
 
     with :ok <- TryHailo.LLM.ensure_loaded(model.hef) do
-      opts = [timeout: model.timeout, on_token: &emit_token(&1, ctx.emit)]
+      opts = [
+        timeout: model.timeout,
+        on_token: &emit_token(&1, ctx.emit),
+        params: sampling(config)
+      ]
 
       case TryHailo.LLM.generate(prompt, opts) do
         {:ok, raw, usage} ->
@@ -58,9 +65,10 @@ defmodule TryHailo.Epix.Backend do
           # per attempt; the Turn carries the final attempt's numbers (epix's
           # runner re-emits total_tokens in its {:response, ...} event).
           if usage != %{}, do: ctx.emit.({:usage, usage})
-          turn = %{build_turn(raw) | usage: usage}
+          turn = %{parse(raw, config.tools) | usage: usage}
 
-          if empty_turn?(turn) and attempt < @empty_retries and not Abort.cancelled?(ctx.abort) do
+          if empty_turn?(turn) and attempt < @empty_retries and opts[:params].do_sample and
+               not Abort.cancelled?(ctx.abort) do
             generate(context, config, ctx, attempt + 1)
           else
             {:ok, turn}
@@ -71,6 +79,14 @@ defmodule TryHailo.Epix.Backend do
       end
     end
   end
+
+  @doc false
+  @spec sampling(Config.t()) :: map()
+  def sampling(%Config{temperature: t, max_tokens: max}) when t > 0,
+    do: %{do_sample: true, temperature: t, max_generated_tokens: max}
+
+  # HailoRT rejects a temperature of 0, so leave it out.
+  def sampling(%Config{max_tokens: max}), do: %{do_sample: false, max_generated_tokens: max}
 
   defp empty_turn?(%Turn{tool_calls: [], text: text}), do: text in [nil, ""]
   defp empty_turn?(%Turn{}), do: false
@@ -169,9 +185,11 @@ defmodule TryHailo.Epix.Backend do
 
   # --- parsing the completion -> Turn ---
 
-  defp build_turn(raw) do
-    tool_calls = parse_tool_calls(raw)
-    text = visible_text(raw)
+  @doc false
+  @spec parse(String.t(), [ReqLLM.Tool.t()]) :: Turn.t()
+  def parse(raw, tools) do
+    {tool_calls, rest} = extract_calls(raw, Enum.map(tools, & &1.name))
+    text = rest |> strip_control() |> String.trim()
 
     # Guard against a degenerate empty turn: if nothing parsed as a tool call and
     # the visible text came out blank (e.g. a malformed <tool_call> that got
@@ -196,27 +214,54 @@ defmodule TryHailo.Epix.Backend do
     }
   end
 
-  defp parse_tool_calls(raw) do
-    @tool_call_re
-    |> Regex.scan(raw, capture: :all_but_first)
-    |> Enum.flat_map(fn [json] ->
-      case Jason.decode(json) do
-        {:ok, %{"name" => name} = call} ->
-          args = Map.get(call, "arguments", %{})
-          [ReqLLM.ToolCall.new(nil, name, Jason.encode!(args))]
+  # Pulls tool calls out of the reply; returns them and the remaining text. JSON
+  # counts as a call if it names one of the tools, or is closed by </tool_call> (an
+  # unknown name then goes back to the model as an error). Anything else is text.
+  defp extract_calls(raw, names, from \\ 0) do
+    with [{start, _}] <- Regex.run(@call_start_re, raw, return: :index, offset: from),
+         <<before::binary-size(^start), json_on::binary>> = raw,
+         {:ok, json, rest} <- take_object(json_on),
+         {:ok, %{"name" => name} = call} when is_binary(name) <- Jason.decode(json),
+         true <- name in names or rest =~ ~r/^\s*<\/tool_call>/ do
+      {calls, rest} = extract_calls(rest, names)
+      # A stray closing brace after the call is the model's, not text for the user.
+      rest = String.replace(rest, ~r/^[\s}]+(?=<|$)/, "")
 
-        _ ->
-          []
-      end
-    end)
+      {[ReqLLM.ToolCall.new(nil, name, Jason.encode!(call["arguments"] || %{})) | calls],
+       before <> rest}
+    else
+      nil -> {[], raw}
+      _ -> skip_start(raw, names, from)
+    end
   end
 
-  defp visible_text(raw) do
-    raw
-    |> String.replace(@tool_call_re, "")
-    |> strip_control()
-    |> String.trim()
+  defp skip_start(raw, names, from) do
+    [{start, _}] = Regex.run(@call_start_re, raw, return: :index, offset: from)
+    extract_calls(raw, names, start + 1)
   end
+
+  # Splits off the JSON object `text` starts with, by matching braces outside strings.
+  defp take_object(text), do: take_object(text, text, 0, 0, false)
+
+  defp take_object(_text, "", _size, _depth, _string?), do: :error
+
+  defp take_object(text, <<?\\, _, rest::binary>>, size, depth, true),
+    do: take_object(text, rest, size + 2, depth, true)
+
+  defp take_object(text, <<?", rest::binary>>, size, depth, string?),
+    do: take_object(text, rest, size + 1, depth, not string?)
+
+  defp take_object(text, <<?{, rest::binary>>, size, depth, false),
+    do: take_object(text, rest, size + 1, depth + 1, false)
+
+  defp take_object(text, <<?}, rest::binary>>, size, 1, false),
+    do: {:ok, binary_part(text, 0, size + 1), rest}
+
+  defp take_object(text, <<?}, rest::binary>>, size, depth, false),
+    do: take_object(text, rest, size + 1, depth - 1, false)
+
+  defp take_object(text, <<_, rest::binary>>, size, depth, string?),
+    do: take_object(text, rest, size + 1, depth, string?)
 
   defp strip_control(text) do
     text
