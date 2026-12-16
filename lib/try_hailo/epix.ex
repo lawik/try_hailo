@@ -24,6 +24,8 @@ defmodule TryHailo.Epix do
       so the prompt only needs behavior guidance.
     * `context_window: 2048` so epix compacts before the device's real limit.
     * `max_steps: 6` so a small model that keeps calling tools eventually stops.
+    * `max_tokens: 300` per reply, about a minute. Now and then the model gets stuck
+      repeating itself, and only this ends it.
 
   Override any of them by passing the same key to `session_opts/2`.
   """
@@ -64,7 +66,8 @@ defmodule TryHailo.Epix do
 
   `opts`: `:think` (default false), `:timeout` (per-token ms, default 30000),
   `:system_prompt` (default `default_system_prompt/0`), `:context_window`
-  (default 2048), `:max_steps` (default 6). Any other keys (`:verbose`,
+  (default 2048), `:max_steps` (default 6), `:max_tokens` (default 300). Any other
+  keys (`:temperature`, `:terminal_tools`, `:verbose`,
   `:persist`, `:store`, `:tools`, `:name`, ...) pass straight through to the
   session.
   """
@@ -87,10 +90,19 @@ defmodule TryHailo.Epix do
       system_prompt: Keyword.get(opts, :system_prompt, default_system_prompt()),
       tools: Keyword.get(opts, :tools, default_tools()),
       context_window: Keyword.get(opts, :context_window, 2048),
-      max_steps: Keyword.get(opts, :max_steps, 6)
+      max_steps: Keyword.get(opts, :max_steps, 6),
+      max_tokens: Keyword.get(opts, :max_tokens, 300)
     ]
 
     base ++
-      Keyword.drop(opts, [:think, :timeout, :system_prompt, :tools, :context_window, :max_steps])
+      Keyword.drop(opts, [
+        :think,
+        :timeout,
+        :system_prompt,
+        :tools,
+        :context_window,
+        :max_steps,
+        :max_tokens
+      ])
   end
 end
