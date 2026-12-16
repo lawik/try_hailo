@@ -28,6 +28,18 @@ defmodule TryHailo.Epix.BackendTest do
     end
   end
 
+  test "repairs Lua code the model put in the JSON as is" do
+    tool = ReqLLM.Tool.new!(name: "lua_eval", description: "d", callback: fn _ -> {:ok, ""} end)
+    # A raw newline, unescaped quotes and a Lua pattern's backslash, all inside a JSON string.
+    code = ~S|print("hi")| <> "\n" <> ~S|return ('%d+\.')|
+    json = ~S|{"name": "lua_eval", "arguments": {"code": "| <> code <> ~S|"}}|
+
+    for raw <- ["<tool_call>\n#{json}\n</tool_call><|im_end|>", "#{json}<|im_end|>"] do
+      assert %{tool_calls: [call], text: nil} = Backend.parse(raw, [tool])
+      assert Jason.decode!(call.function.arguments) == %{"code" => code}
+    end
+  end
+
   test "keeps the text around a call, and finds several calls" do
     assert {[{"step", _}], "The disk is full."} =
              parse("The disk is full.\n<tool_call>\n#{@json}\n</tool_call><|im_end|>")

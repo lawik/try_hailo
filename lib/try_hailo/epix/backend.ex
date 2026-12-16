@@ -163,8 +163,8 @@ defmodule TryHailo.Epix.Backend do
 
   defp render_tool_call(%ReqLLM.ToolCall{function: f}) do
     args =
-      case Jason.decode(Map.get(f, :arguments) || "{}") do
-        {:ok, map} -> map
+      case decode(Map.get(f, :arguments) || "{}") do
+        {:ok, %{} = map} -> map
         _ -> %{}
       end
 
@@ -221,7 +221,7 @@ defmodule TryHailo.Epix.Backend do
     with [{start, _}] <- Regex.run(@call_start_re, raw, return: :index, offset: from),
          <<before::binary-size(^start), json_on::binary>> = raw,
          {:ok, json, rest} <- take_object(json_on),
-         {:ok, %{"name" => name} = call} when is_binary(name) <- Jason.decode(json),
+         {:ok, %{"name" => name} = call} when is_binary(name) <- decode(json),
          true <- name in names or rest =~ ~r/^\s*<\/tool_call>/ do
       {calls, rest} = extract_calls(rest, names)
       # A stray closing brace after the call is the model's, not text for the user.
@@ -240,7 +240,18 @@ defmodule TryHailo.Epix.Backend do
     extract_calls(raw, names, start + 1)
   end
 
+  # Small models write almost-JSON, most often a raw newline or an unescaped quote in
+  # Lua code. Epix's repair handles both.
+  defp decode(json) do
+    case Epix.JsonRepair.decode(json) do
+      {:ok, value, :repaired} -> {:ok, value}
+      result -> result
+    end
+  end
+
   # Splits off the JSON object `text` starts with, by matching braces outside strings.
+  # A quote ends a string only where JSON allows, as in `Epix.JsonRepair`, so an
+  # unescaped quote in Lua code does not end the object early.
   defp take_object(text), do: take_object(text, text, 0, 0, false)
 
   defp take_object(_text, "", _size, _depth, _string?), do: :error
@@ -248,8 +259,11 @@ defmodule TryHailo.Epix.Backend do
   defp take_object(text, <<?\\, _, rest::binary>>, size, depth, true),
     do: take_object(text, rest, size + 2, depth, true)
 
-  defp take_object(text, <<?", rest::binary>>, size, depth, string?),
-    do: take_object(text, rest, size + 1, depth, not string?)
+  defp take_object(text, <<?", rest::binary>>, size, depth, false),
+    do: take_object(text, rest, size + 1, depth, true)
+
+  defp take_object(text, <<?", rest::binary>>, size, depth, true),
+    do: take_object(text, rest, size + 1, depth, not ends_string?(rest))
 
   defp take_object(text, <<?{, rest::binary>>, size, depth, false),
     do: take_object(text, rest, size + 1, depth + 1, false)
@@ -262,6 +276,13 @@ defmodule TryHailo.Epix.Backend do
 
   defp take_object(text, <<_, rest::binary>>, size, depth, string?),
     do: take_object(text, rest, size + 1, depth, string?)
+
+  defp ends_string?(rest) do
+    case String.trim_leading(rest) do
+      "" -> true
+      <<c, _::binary>> -> c in ~c(,:}])
+    end
+  end
 
   defp strip_control(text) do
     text
