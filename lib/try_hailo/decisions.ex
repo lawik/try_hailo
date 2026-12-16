@@ -15,6 +15,9 @@ defmodule TryHailo.Decisions do
     * `:report_raw` - a device report as numbers, with the limits in the prompt
     * `:report_problems` - the same report after code has checked the limits
     * `:tasks` - a task and its current state: what should happen next?
+    * `:event_state` - an event and the device's status, where the status decides the
+      action: "the application stopped" right after a firmware update, for the first
+      time in 60 days, or because an operator stopped it
 
   There are 6 to 12 hand-written cases in each, so treat a score as a rough guide.
 
@@ -26,20 +29,30 @@ defmodule TryHailo.Decisions do
     * `:only` - which sets to run (default all)
     * `:temperature` - default `0`, which makes runs repeatable
     * `:sentence_first` - have the model write a sentence before it picks a tool
-      (default `true`; it helped on events)
+      (default `true`; it helped on events). It is added to the system prompt, also
+      for `:decide`.
     * `:decide` - `fn system, tools, prompt -> {:ok, tool_name} | {:error, reason} end`
       to score some other model on the same cases. `tools` is `{name, description}` pairs.
   """
 
+  # The wording matters more than it looks. On :event_state, asking for "what is going
+  # on and what it needs" made Qwen3 1.7B describe CPU and disk use and pick a wrong
+  # tool (2 of 11 right); asking for the likely cause got 9 of 11.
   @sentence " First write one short sentence saying what is going on and what it needs. Then call the tool."
+  @cause_sentence " First write one short sentence about the most likely cause according to the status. Then call exactly one tool."
 
   @doc "Runs the cases, prints each one, and returns `%{set => {right, total, median_ms}}`."
   @spec run(String.t() | nil, keyword()) :: map()
   def run(hef, opts \\ []) do
     decide = opts[:decide] || (&ask(hef, &1, &2, &3, opts))
 
-    for set <- opts[:only] || [:events, :report_raw, :report_problems, :tasks], into: %{} do
+    sets = [:events, :report_raw, :report_problems, :tasks, :event_state]
+
+    for set <- opts[:only] || sets, into: %{} do
       {system, tools, cases} = cases(set)
+
+      system =
+        if Keyword.get(opts, :sentence_first, true), do: system <> sentence(set), else: system
 
       results =
         for {prompt, want} <- cases do
@@ -109,19 +122,20 @@ defmodule TryHailo.Decisions do
     {right, length(@lua_cases)}
   end
 
+  defp sentence(:event_state), do: @cause_sentence
+  defp sentence(_set), do: @sentence
+
   # One decision: a fresh session that ends when the chosen tool has "run".
   defp ask(hef, system, tools, prompt, opts) do
-    sentence = if Keyword.get(opts, :sentence_first, true), do: @sentence, else: ""
-
     {:ok, session} =
       Epix.Session.start_link(
         TryHailo.Epix.session_opts(hef,
-          system_prompt: system <> sentence,
+          system_prompt: system,
           tools: Enum.map(tools, &tool/1),
           tool_fun: fn call, _ctx -> "ran " <> call.function.name end,
           terminal_tools: :all,
           temperature: Keyword.get(opts, :temperature, 0),
-          max_tokens: 120
+          max_tokens: 150
         )
       )
 
@@ -235,6 +249,92 @@ defmodule TryHailo.Decisions do
           "Delete old backups.",
           "Found 14 old backups. Deleting needs the user's approval."
         ), "ask_user"}
+     ]}
+  end
+
+  def cases(:event_state) do
+    at = fn event, status -> "Event: #{event}\nDevice status: #{status}" end
+    usual = "Cameras: 4 online. CPU: 22%. Temperature: 54 C. Disk: 61% used. "
+    stopped = "The recorder application stopped."
+    camera = "Camera 3 went offline."
+    write = "Write failed."
+    reboot = "The device rebooted."
+    lost = "The connection to the server was lost."
+
+    {"You look after a video recorder. Decide what to do about the event, given the device " <>
+       "status. The status matters: the same event can need different actions.",
+     [
+       {"restart_app", "Start the stopped application again"},
+       {"rollback", "Go back to the previous firmware because the new one is broken"},
+       {"free_disk", "Delete old logs"},
+       {"reconnect", "Reset this device's network connection"},
+       {"call_technician", "Send a person: hardware, power or site problem software cannot fix"},
+       {"wait", "Something is already in progress and will finish by itself, check again later"},
+       {"do_nothing", "Expected or planned, no action needed"}
+     ],
+     [
+       {at.(
+          stopped,
+          usual <>
+            "Firmware 2.4.1 was installed 10 minutes ago. The application " <>
+            "has stopped 5 times since. It ran 60 days without a stop on 2.4.0."
+        ), "rollback"},
+       {at.(
+          stopped,
+          usual <>
+            "Firmware 2.4.0 has been installed for 60 days. This is the " <>
+            "first stop in 60 days."
+        ), "restart_app"},
+       {at.(
+          stopped,
+          usual <>
+            "Operator anna stopped it 2 minutes ago for planned " <>
+            "maintenance until 14:00."
+        ), "do_nothing"},
+       {at.(
+          camera,
+          "Cameras: 0 of 4 online. All four went offline in the same second. They " <>
+            "share switch B, which does not answer. Disk: 61% used."
+        ), "call_technician"},
+       {at.(
+          camera,
+          "Cameras: 3 of 4 online. Camera 3 started a firmware update 1 minute ago. " <>
+            "Such updates take 5 minutes. Disk: 61% used."
+        ), "wait"},
+       {at.(
+          write,
+          "Cameras: 4 online. Disk: 100% used, of which 80% is old logs. " <>
+            "Disk health: passed."
+        ), "free_disk"},
+       {at.(
+          write,
+          "Cameras: 4 online. Disk: 40% used. Disk health: failing, 212 bad " <>
+            "sectors, switched to read-only."
+        ), "call_technician"},
+       {at.(
+          reboot,
+          usual <>
+            "The reboot was scheduled for tonight's update. The update " <>
+            "succeeded. The application is running."
+        ), "do_nothing"},
+       {at.(
+          reboot,
+          usual <>
+            "This is the ninth unplanned reboot today. The supply voltage " <>
+            "dropped before each one."
+        ), "call_technician"},
+       {at.(
+          lost,
+          usual <>
+            "The server is being upgraded between 02:00 and 03:00. The time " <>
+            "is 02:10."
+        ), "wait"},
+       {at.(
+          lost,
+          usual <>
+            "Other devices at the site are connected. This device's address " <>
+            "lease expired 2 hours ago and was not renewed."
+        ), "reconnect"}
      ]}
   end
 

@@ -63,9 +63,11 @@ what to do next in a task) through epix, with simulated tools:
 TryHailo.Decisions.run(hef)
 ```
 
-`TryHailo.Decisions.run_lua(hef)` does the same for epix's `lua_eval`. Pass `:decide`
-to `run/2` to score another model on the same cases. Both need epix and bodge_hailo
-from 16 December 2026 or later.
+`TryHailo.Decisions.run_lua(hef)` does the same for epix's `lua_eval`, and
+`TryHailo.Reports.run(hef)` asks whether the model can spot what is worth a look in
+a device's status report. Pass `:decide` to `TryHailo.Decisions.run/2` to score
+another model on the same cases. All of it needs epix and bodge_hailo from
+16 December 2026 or later.
 
 ## Targets
 
